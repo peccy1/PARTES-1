@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Partes de Trabajo</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<style>
+body{font-family:Arial;margin:0;background:#f4f4f4;}
+.container{max-width:900px;margin:auto;background:#fff;padding:20px;}
+input,select,textarea{width:100%;padding:10px;margin:5px 0;box-sizing:border-box;}
+button{padding:10px;margin:5px;cursor:pointer;border:none;border-radius:6px;background:#222;color:#fff;}
+.card{border:1px solid #ddd;padding:10px;margin:10px 0;border-radius:8px;background:#fff;}
+.small{font-size:12px;color:#666;}
+.timer{font-size:22px;margin:10px 0;}
+canvas{border:1px solid #000;width:100%;max-width:400px;height:180px;touch-action:none;background:#fff;}
+</style>
+</head>
+<body>
+
+<div class="container">
+
+<h2>🧾 Partes de Trabajo</h2>
+
+<input type="date" id="fecha" />
+
+<select id="tecnico">
+<option>Salvi</option>
+<option>Pedro</option>
+<option>Sergio</option>
+<option>Mantenimiento propio</option>
+</select>
+
+<input id="lugar" placeholder="Lugar de trabajo" />
+<textarea id="averia" placeholder="Avería"></textarea>
+<textarea id="solucion" placeholder="Solución"></textarea>
+
+<hr>
+
+<h3>⏱ Cronómetro</h3>
+<div class="timer" id="timer">00:00:00</div>
+<button onclick="startTimer()">Iniciar</button>
+<button onclick="stopTimer()">Parar</button>
+
+<label><input type="checkbox" id="extra2h"> Añadir +2h transporte</label>
+<input type="number" id="gasolina" placeholder="Gasolina (€)" />
+
+<div id="resumen" class="small"></div>
+
+<hr>
+
+<h3>✍ Firma</h3>
+<canvas id="canvas"></canvas>
+<br>
+<button onclick="clearSign()">Borrar firma</button>
+
+<hr>
+
+<button onclick="savePart()">Guardar parte</button>
+
+<h3>📋 Historial</h3>
+<div id="list"></div>
+
+</div>
+
+<script>
+const { jsPDF } = window.jspdf;
+
+const SUPABASE_URL = "https://irrlnphfrvnhdjcqsjch.supabase.co";
+const SUPABASE_KEY = "YOUR_SUPABASE_ANON_KEY";
+
+const STORAGE_KEY = "partes_local";
+
+window.supabaseClient = window.supabaseClient || (window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
+function sb(){ return window.supabaseClient; }
+
+function getLocal(){
+  return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+}
+
+function saveLocal(data){
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+let seconds=0, interval=null;
+let drawing=false;
+let ctx=null;
+let canvas=null;
+let lastX=0,lastY=0;
+
+function $(id){return document.getElementById(id);}
+
+function calcHours(){
+  return (seconds/3600) + ($("extra2h").checked ? 2 : 0);
+}
+
+function updateResumen(){
+  const extra=$("extra2h").checked?2:0;
+  const base=seconds/3600;
+  $("resumen").innerHTML=
+  "⏱ " + Math.floor(seconds/60) + " min ("+base.toFixed(2)+"h)"+
+  "<br>➕ Transporte: "+extra+"h"+
+  "<br>📊 Total: "+(base+extra).toFixed(2)+"h";
+}
+
+window.addEventListener('DOMContentLoaded',()=>{
+  canvas=$("canvas");
+  ctx=canvas.getContext('2d');
+
+  const r=window.devicePixelRatio||1;
+  canvas.width=400*r;
+  canvas.height=180*r;
+  ctx.scale(r,r);
+
+  ctx.strokeStyle="#000";
+  ctx.lineWidth=2;
+  ctx.lineCap="round";
+
+  canvas.addEventListener('pointerdown',e=>{
+    drawing=true;
+    const rect=canvas.getBoundingClientRect();
+    lastX=e.clientX-rect.left;
+    lastY=e.clientY-rect.top;
+  });
+
+  canvas.addEventListener('pointermove',e=>{
+    if(!drawing)return;
+    const rect=canvas.getBoundingClientRect();
+    const x=e.clientX-rect.left;
+    const y=e.clientY-rect.top;
+
+    ctx.beginPath();
+    ctx.moveTo(lastX,lastY);
+    ctx.lineTo(x,y);
+    ctx.stroke();
+
+    lastX=x;lastY=y;
+  });
+
+  canvas.addEventListener('pointerup',()=>drawing=false);
+  canvas.addEventListener('pointerleave',()=>drawing=false);
+
+  load();
+});
+
+function startTimer(){
+  if(interval)return;
+  interval=setInterval(()=>{
+    seconds++;updateTimer();updateResumen();
+  },1000);
+}
+
+function stopTimer(){clearInterval(interval);interval=null;}
+
+function updateTimer(){
+  const h=String(Math.floor(seconds/3600)).padStart(2,'0');
+  const m=String(Math.floor(seconds%3600/60)).padStart(2,'0');
+  const s=String(seconds%60).padStart(2,'0');
+  $("timer").innerText=`${h}:${m}:${s}`;
+}
+
+function clearSign(){ctx.clearRect(0,0,canvas.width,canvas.height);}
+
+function renderOne(p){
+  const div=$("list");
+  const card=document.createElement("div");
+  card.className="card";
+
+  card.innerHTML=`
+    <b>${p.fecha||""}</b><br>
+    👷 ${p.tecnico||""}<br>
+    📍 ${p.lugar||""}<br>
+    ⏱ ${p.minutos||0} min | ${p.horas||0} h<br>
+    💰 ${p.gasolina||0}€<br>
+    <button onclick="downloadPDF('${p.id}')">⬇ Descargar PDF</button>
+  `;
+
+  div.prepend(card);
+}
+
+function downloadPDF(id){
+  const data=getLocal().find(x=>x.id==id);
+  if(!data) return;
+
+  const doc=new jsPDF();
+  doc.text("Parte de Trabajo",10,10);
+  doc.text("Fecha: "+data.fecha,10,20);
+  doc.text("Tecnico: "+data.tecnico,10,30);
+  doc.text("Lugar: "+data.lugar,10,40);
+  doc.text("Averia: "+data.averia,10,50);
+  doc.text("Solucion: "+data.solucion,10,60);
+  doc.text("Horas: "+data.horas,10,70);
+
+  doc.save("parte_"+id+".pdf");
+}
+
+async function savePart(){
+  try{
+
+    const img=$("canvas").toDataURL("image/png");
+
+    const id=Date.now();
+
+    const newPart={
+      id,
+      fecha:$("fecha").value,
+      tecnico:$("tecnico").value,
+      lugar:$("lugar").value,
+      averia:$("averia").value,
+      solucion:$("solucion").value,
+      segundos:seconds,
+      minutos:Math.floor(seconds/60),
+      horas:calcHours(),
+      gasolina:$("gasolina").value,
+      firma:img
+    };
+
+    const local=getLocal();
+    local.unshift(newPart);
+    saveLocal(local);
+
+    renderOne(newPart);
+
+    if(sb()){
+      const { error } = await sb().from('datos_trabajos').insert([newPart]);
+      if(error) console.log(error);
+    }
+
+    alert("Guardado OK");
+
+  }catch(err){
+    console.error(err);
+  }
+}
+
+async function load(){
+  const div=$("list");
+  div.innerHTML="";
+
+  const local=getLocal();
+  local.forEach(renderOne);
+
+  if(sb()){
+    try{
+      const { data } = await sb().from('datos_trabajos').select('*');
+      (data||[]).forEach(renderOne);
+    }catch(e){console.log(e);}
+  }
+}
+</script>
+
+</body>
+</html>
